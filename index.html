@@ -1,0 +1,357 @@
+// 3️⃣ script.js
+(() => {
+  "use strict";
+
+  // ----------------------------
+  // DOM
+  // ----------------------------
+  const $ = (sel) => document.querySelector(sel);
+
+  const elText = $("#campaignText");
+  const btnGenerate = $("#btnGenerate");
+  const btnClear = $("#btnClear");
+  const btnSample = $("#btnSample");
+
+  const elOverallScore = $("#overallScore");
+  const elOverallBar = $("#overallBar");
+  const elOverallVerdict = $("#overallVerdict");
+  const elOverallMeter = document.querySelector(".meter");
+
+  const nodes = {
+    clarity: {
+      score: $("#scoreClarity"),
+      bar: $("#barClarity"),
+      badge: $("#badgeClarity"),
+      tips: $("#tipsClarity"),
+    },
+    finance: {
+      score: $("#scoreFinance"),
+      bar: $("#barFinance"),
+      badge: $("#badgeFinance"),
+      tips: $("#tipsFinance"),
+    },
+    trust: {
+      score: $("#scoreTrust"),
+      bar: $("#barTrust"),
+      badge: $("#badgeTrust"),
+      tips: $("#tipsTrust"),
+    },
+    timeline: {
+      score: $("#scoreTimeline"),
+      bar: $("#barTimeline"),
+      badge: $("#badgeTimeline"),
+      tips: $("#tipsTimeline"),
+    },
+    risk: {
+      score: $("#scoreRisk"),
+      bar: $("#barRisk"),
+      badge: $("#badgeRisk"),
+      tips: $("#tipsRisk"),
+    },
+    cta: {
+      score: $("#scoreCTA"),
+      bar: $("#barCTA"),
+      badge: $("#badgeCTA"),
+      tips: $("#tipsCTA"),
+    },
+  };
+
+  // ----------------------------
+  // Heuristics
+  // ----------------------------
+  const patterns = {
+    // Deal / property details
+    property: [
+      "property", "deal", "project", "building", "apartment", "multi-family",
+      "single family", "duplex", "triplex", "land", "lot", "renovation", "rehab",
+      "acquisition", "purchase", "unit", "sq", "square feet", "location", "address",
+      "neighborhood", "city", "county", "zoning"
+    ],
+    // Money / goal / funding
+    financeCore: [
+      "goal", "raise", "funding", "target", "amount", "budget", "use of funds",
+      "capital", "equity", "debt", "allocation", "closing costs", "reserves",
+      "down payment", "renovation cost", "construction", "materials", "labor"
+    ],
+    // Investor benefit / returns
+    returns: [
+      "return", "roi", "dividend", "profit", "distribution", "yield", "cash flow",
+      "rent", "rental income", "interest", "payout", "share", "preferred", "split",
+      "exit", "sale", "refinance", "appreciation", "valuation"
+    ],
+    // Trust / credibility
+    trust: [
+      "experience", "track record", "we have", "team", "partner", "contractor",
+      "licensed", "insured", "operator", "property manager", "due diligence",
+      "appraisal", "inspection", "comparable", "comps", "underwriting", "bank",
+      "escrow", "third party", "transparency", "updates", "reporting"
+    ],
+    // Timeline / plan
+    timeline: [
+      "timeline", "milestone", "phase", "schedule", "weeks", "months", "days",
+      "close", "closing", "renovate", "renovation", "lease", "leasing", "stabilize",
+      "stabilization", "hold period", "exit plan", "launch", "start", "finish"
+    ],
+    // Risk
+    risk: [
+      "risk", "risks", "downside", "delay", "over budget", "market", "vacancy",
+      "tenant", "rate", "inflation", "permit", "permits", "contractor", "lawsuit",
+      "insurance", "contingency", "mitigation", "backup", "reserve"
+    ],
+    // Call to action
+    cta: [
+      "invest", "pledge", "join", "sign up", "contribute", "commit", "reserve your spot",
+      "learn more", "click", "apply", "subscribe", "support", "back this"
+    ]
+  };
+
+  // Number cues: $, commas, digits, percent, etc.
+  const numberRegex = /(\$|usd|rm|€|£)\s?\d|\d{1,3}(,\d{3})+|\b\d+(\.\d+)?\b|%/i;
+
+  // ----------------------------
+  // Helpers
+  // ----------------------------
+  function normalizeText(text) {
+    return (text || "").toLowerCase().replace(/\s+/g, " ").trim();
+  }
+
+  function countMatches(text, words) {
+    let hits = 0;
+    for (const w of words) {
+      if (text.includes(w)) hits += 1;
+    }
+    return hits;
+  }
+
+  function scoreFromHits(hits, maxHits) {
+    if (maxHits <= 0) return 0;
+    const raw = Math.round((hits / maxHits) * 100);
+    return clamp(raw, 0, 100);
+  }
+
+  function clamp(n, a, b) {
+    return Math.max(a, Math.min(b, n));
+  }
+
+  function badgeFor(score) {
+    if (score >= 85) return "Strong";
+    if (score >= 70) return "Good";
+    if (score >= 50) return "Needs work";
+    if (score > 0) return "Weak";
+    return "—";
+  }
+
+  function verdictFor(score) {
+    if (score >= 85) return "Looking strong. Tighten your wording and you’re close to launch-ready.";
+    if (score >= 70) return "Good foundation. Add missing specifics to build more confidence.";
+    if (score >= 50) return "Decent start. You have the idea, but key details are missing.";
+    if (score > 0) return "Early draft. Add more specifics (numbers, timeline, risks, and a clear next step).";
+    return "Start typing to see your score.";
+  }
+
+  function setTips(ul, tips) {
+    ul.innerHTML = "";
+    tips.slice(0, 4).forEach((t) => {
+      const li = document.createElement("li");
+      li.textContent = t;
+      ul.appendChild(li);
+    });
+  }
+
+  function setBar(el, score) {
+    el.style.width = `${clamp(score, 0, 100)}%`;
+  }
+
+  function setScoreUI(groupKey, score, tips) {
+    const g = nodes[groupKey];
+    g.score.textContent = String(score);
+    setBar(g.bar, score);
+    g.badge.textContent = badgeFor(score);
+    setTips(g.tips, tips);
+  }
+
+  // ----------------------------
+  // Scoring model (simple + fast)
+  // ----------------------------
+  function evaluate(textRaw) {
+    const text = normalizeText(textRaw);
+
+    // Basic signals
+    const len = text.length;
+    const wordCount = text ? text.split(" ").filter(Boolean).length : 0;
+    const hasNumbers = numberRegex.test(text);
+
+    // Clarity: presence of property + location cues + readable length
+    const propertyHits = countMatches(text, patterns.property);
+    const clarityBase = scoreFromHits(propertyHits, 8); // 8 is a reasonable cap for "enough" hits
+
+    const lengthBoost =
+      wordCount >= 180 ? 20 :
+      wordCount >= 120 ? 15 :
+      wordCount >= 80 ? 10 :
+      wordCount >= 40 ? 5 : 0;
+
+    const clarityScore = clamp(clarityBase * 0.7 + lengthBoost, 0, 100);
+
+    const clarityTips = [];
+    if (propertyHits < 3) clarityTips.push("Add a simple deal summary: what it is, where it is, and why it’s attractive.");
+    if (!/where|location|city|county|neighborhood|address/i.test(text)) clarityTips.push("Include the location (city + neighborhood) and a plain-English description of the property.");
+    if (wordCount < 80) clarityTips.push("Write a bit more detail (aim for 120–200 words for a strong first draft).");
+    if (!/why|because|goal|plan/i.test(text)) clarityTips.push("Add a short ‘why this deal makes sense’ paragraph.");
+
+    // Finance: goal + use of funds + numbers + return cues
+    const financeHits = countMatches(text, patterns.financeCore);
+    const returnsHits = countMatches(text, patterns.returns);
+    let financeScore = clamp(
+      scoreFromHits(financeHits, 7) * 0.55 +
+      scoreFromHits(returnsHits, 6) * 0.30 +
+      (hasNumbers ? 15 : 0),
+      0, 100
+    );
+
+    const financeTips = [];
+    if (!/goal|raise|funding|target|amount/i.test(text)) financeTips.push("State your funding goal (the exact amount you want to raise).");
+    if (!/use of funds|budget|allocation|renovation|construction|closing costs|reserves/i.test(text)) financeTips.push("Explain how funds will be used (simple bullet list is fine).");
+    if (!hasNumbers) financeTips.push("Add a few numbers (goal, budget items, or estimated rent).");
+    if (returnsHits < 2) financeTips.push("Explain the investor benefit idea (example: profit share, distributions, or exit plan).");
+
+    // Trust: team credibility + transparency + third-party/due diligence signals
+    const trustHits = countMatches(text, patterns.trust);
+    const transparencyBoost = /updates|weekly|monthly|report|reporting|dashboard|statements/i.test(text) ? 12 : 0;
+    const trustScore = clamp(scoreFromHits(trustHits, 9) * 0.78 + transparencyBoost, 0, 100);
+
+    const trustTips = [];
+    if (!/team|experience|track record|operator|partner/i.test(text)) trustTips.push("Add 2–4 lines on who you are and why you can execute this deal.");
+    if (!/due diligence|inspection|appraisal|comps|underwriting/i.test(text)) trustTips.push("Mention basic due diligence (inspection, appraisal/comps, underwriting).");
+    if (!/updates|reporting|transparency/i.test(text)) trustTips.push("Promise simple investor updates (monthly reporting is enough).");
+    if (!/escrow|bank|third party/i.test(text)) trustTips.push("Mention how funds are handled safely (escrow or trusted third party).");
+
+    // Timeline: milestones + time references + execution verbs
+    const timelineHits = countMatches(text, patterns.timeline);
+    const timeCue = /\b(week|weeks|month|months|day|days|q1|q2|q3|q4|202\d)\b/i.test(text) ? 20 : 0;
+    const timelineScore = clamp(scoreFromHits(timelineHits, 8) * 0.7 + timeCue, 0, 100);
+
+    const timelineTips = [];
+    if (!/timeline|milestone|phase|schedule|weeks|months/i.test(text)) timelineTips.push("Add a timeline: raise funds → close → renovate → lease/stabilize → exit.");
+    if (!/close|closing/i.test(text)) timelineTips.push("Include when you expect to close (even an estimate like ‘within 60–90 days’).");
+    if (!/renov|lease|stabil/i.test(text)) timelineTips.push("Describe execution steps (renovation and leasing/stabilization plan).");
+    if (!/exit|sale|refinance/i.test(text)) timelineTips.push("Include an exit plan (sale or refinance) in simple terms.");
+
+    // Risk: explicit risk section + mitigation cues
+    const riskHits = countMatches(text, patterns.risk);
+    const mitigationBoost = /mitigation|contingency|reserve|backup|insurance/i.test(text) ? 18 : 0;
+    const riskScore = clamp(scoreFromHits(riskHits, 8) * 0.65 + mitigationBoost, 0, 100);
+
+    const riskTips = [];
+    if (!/risk|downside|delay|market|vacancy|over budget/i.test(text)) riskTips.push("Add a simple ‘Risks’ section with 3–5 honest bullets.");
+    if (!/reserve|contingency|insurance|backup/i.test(text)) riskTips.push("Explain how you reduce risk (reserves, contingency budget, insurance, backup vendors).");
+    if (!/permit|permits/i.test(text)) riskTips.push("If relevant, mention permits and how you handle approvals.");
+    if (!/market|vacancy|tenant/i.test(text)) riskTips.push("Mention rental/market risk (vacancy, tenant issues) and your plan to handle it.");
+
+    // CTA: strong next step instructions
+    const ctaHits = countMatches(text, patterns.cta);
+    const ctaScore = clamp(scoreFromHits(ctaHits, 5) * 0.85 + (text.includes("?") ? 5 : 0), 0, 100);
+
+    const ctaTips = [];
+    if (!/invest|pledge|join|sign up|contribute|commit/i.test(text)) ctaTips.push("Add a clear next step: ‘Join the campaign’ or ‘Invest now’ (one simple action).");
+    if (!/minimum|min\.?|starting at|\$\d+/i.test(text)) ctaTips.push("If possible, mention a minimum participation amount (example: ‘starting at $100’).");
+    if (!/learn more|faq|updates|contact/i.test(text)) ctaTips.push("Offer a simple way to ask questions (FAQ or contact line).");
+    if (!/deadline|closing date|limited/i.test(text)) ctaTips.push("Add a gentle time cue (example: ‘funding window closes in 21 days’).");
+
+    // Overall: weighted average (campaign success depends on clarity + finance + trust)
+    const overall = Math.round(
+      clarityScore * 0.18 +
+      financeScore * 0.24 +
+      trustScore * 0.22 +
+      timelineScore * 0.16 +
+      riskScore * 0.14 +
+      ctaScore * 0.06
+    );
+
+    return {
+      overall,
+      clarity: { score: Math.round(clarityScore), tips: clarityTips },
+      finance: { score: Math.round(financeScore), tips: financeTips },
+      trust: { score: Math.round(trustScore), tips: trustTips },
+      timeline: { score: Math.round(timelineScore), tips: timelineTips },
+      risk: { score: Math.round(riskScore), tips: riskTips },
+      cta: { score: Math.round(ctaScore), tips: ctaTips },
+    };
+  }
+
+  // ----------------------------
+  // Render
+  // ----------------------------
+  function render() {
+    const text = elText.value || "";
+    const r = evaluate(text);
+
+    // Overall
+    elOverallScore.textContent = String(r.overall);
+    elOverallBar.style.width = `${r.overall}%`;
+    elOverallVerdict.textContent = verdictFor(r.overall);
+    if (elOverallMeter) elOverallMeter.setAttribute("aria-valuenow", String(r.overall));
+
+    // Category cards
+    setScoreUI("clarity", r.clarity.score, r.clarity.tips);
+    setScoreUI("finance", r.finance.score, r.finance.tips);
+    setScoreUI("trust", r.trust.score, r.trust.tips);
+    setScoreUI("timeline", r.timeline.score, r.timeline.tips);
+    setScoreUI("risk", r.risk.score, r.risk.tips);
+    setScoreUI("cta", r.cta.score, r.cta.tips);
+  }
+
+  // ----------------------------
+  // Actions
+  // ----------------------------
+  function clearAll() {
+    elText.value = "";
+    render();
+    elText.focus();
+  }
+
+  function loadSample() {
+    elText.value =
+`Deal summary:
+We are crowdfunding a small apartment building in a growing neighborhood in the city. The plan is to buy, improve a few units, and increase stable rental income.
+
+Funding goal + use of funds:
+Goal: $250,000 to complete the down payment, closing costs, and a renovation budget.
+Use of funds: down payment, closing costs, reserves, light renovation (paint, flooring, fixtures), and initial marketing for leasing.
+
+Timeline:
+Funding window: 21 days. Closing expected within 60–90 days after funding. Renovation takes 8–10 weeks. Leasing and stabilization within 4–6 months.
+
+Investor benefit idea:
+Investors receive profit share from cash flow after expenses, plus a share of profits at exit. Exit plan: refinance or sale after stabilization.
+
+Trust & transparency:
+The team has local operator experience and will provide monthly reporting. Funds are handled with a trusted third party/escrow process. Due diligence includes inspection and appraisal/comps.
+
+Risks & safeguards:
+Risks include renovation delays, vacancy, and market shifts. We reduce risk with contingency reserves, insurance, and conservative underwriting.
+
+Call to action:
+Join the campaign to reserve your spot. Invest starting at $100 and review the FAQ to learn more.`;
+    render();
+    elText.focus();
+  }
+
+  // ----------------------------
+  // Live updates (fast + smooth)
+  // ----------------------------
+  let rafId = 0;
+  function scheduleRender() {
+    cancelAnimationFrame(rafId);
+    rafId = requestAnimationFrame(render);
+  }
+
+  // Events
+  elText.addEventListener("input", scheduleRender);
+  btnGenerate.addEventListener("click", render);
+  btnClear.addEventListener("click", clearAll);
+  btnSample.addEventListener("click", loadSample);
+
+  // Initial render
+  render();
+})();
